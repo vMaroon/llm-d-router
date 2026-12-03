@@ -180,6 +180,32 @@ func (a *partialBlockAnchors) lookup(podIdentifier string, engineKey kvblock.Blo
 	return ref, ok
 }
 
+// features returns the extra features recorded on the anchors of engineKeys,
+// one entry per engine key, cut after the last non-nil entry.
+func (a *partialBlockAnchors) features(podIdentifier string, engineKeys []kvblock.BlockHash) []*kvblock.BlockExtraFeatures {
+	if a.podCount.Load() == 0 {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	pod := a.pods[podIdentifier]
+	if pod == nil {
+		return nil
+	}
+	var features []*kvblock.BlockExtraFeatures
+	for i, key := range engineKeys {
+		ref, ok := pod.entries[key]
+		if !ok || int(ref.block) >= len(ref.node.features) || ref.node.features[ref.block] == nil {
+			continue
+		}
+		if features == nil {
+			features = make([]*kvblock.BlockExtraFeatures, len(engineKeys))
+		}
+		features[i] = ref.node.features[ref.block]
+	}
+	return trimFeatures(features)
+}
+
 // record anchors the engine blocks of node. A block that is already anchored
 // keeps its anchor: the same engine hash is the same position on the chain.
 // The request key node completes over its head is registered on the head's

@@ -897,6 +897,11 @@ func (p *Pool) anchoredStore(
 		}
 		features = trimFeatures(features)
 	}
+	// A store from another tier can arrive without the extra keys of the store
+	// that anchored its blocks.
+	if features == nil && scope.deviceTier != defaultEventSourceDeviceTier {
+		features = p.anchors.features(podIdentifier, engineKeys)
+	}
 
 	var head residual
 	tokens := ev.Tokens

@@ -2519,6 +2519,9 @@ func TestBlockStoredEvent_TierStoreKeepsImageKeys(t *testing.T) {
 		{name: "one_event_per_block", engineBlockSize: 64, cpuStores: [][2]int{{0, 1}, {1, 2}}, wantCPU: []int{0, 1}},
 		{name: "two_canonical_blocks", engineBlockSize: 64, cpuStores: [][2]int{{0, 2}}, wantCPU: []int{0, 1}},
 		{name: "engine_block_of_two_canonical_blocks", engineBlockSize: 128, cpuStores: [][2]int{{0, 1}}, wantCPU: []int{0, 1}},
+		{name: "sub_canonical_engine_blocks", engineBlockSize: 16, cpuStores: [][2]int{{0, 4}}, wantCPU: []int{0}},
+		{name: "sub_canonical_second_canonical_block", engineBlockSize: 16, cpuStores: [][2]int{{4, 8}}, wantCPU: []int{1}},
+		{name: "sub_canonical_from_mid_block_parent", engineBlockSize: 16, cpuStores: [][2]int{{0, 2}, {2, 8}}, wantCPU: []int{0, 1}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
