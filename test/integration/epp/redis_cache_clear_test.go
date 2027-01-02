@@ -208,7 +208,9 @@ schedulingProfiles:
 	require.NoError(t, err)
 	keeperField, err := json.Marshal(keeper)
 	require.NoError(t, err)
-	processor, err := kvblock.NewChunkedTokenDatabase(&kvblock.TokenProcessorConfig{BlockSizeTokens: 2})
+	processor, err := kvblock.NewChunkedTokenDatabase(&kvblock.TokenProcessorConfig{
+		BlockSizeTokens: 2, HashAlgorithm: kvblock.HashAlgorithmCBORFNV,
+	})
 	require.NoError(t, err)
 	keys, err := processor.TokensToKVBlockKeys(kvblock.EmptyBlockHash, []uint32{1, 2, 3, 4}, modelMyModelTarget, nil)
 	require.NoError(t, err)
