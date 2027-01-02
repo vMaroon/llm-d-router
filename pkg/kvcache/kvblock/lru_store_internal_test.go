@@ -24,10 +24,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newTestStore(t *testing.T, size int, onEvict func(uint32, *sieveNode)) *lruStore {
+func newTestStore(t *testing.T, size int, onEvict func(*sieveNode)) *lruStore {
 	t.Helper()
 	if onEvict == nil {
-		onEvict = func(uint32, *sieveNode) {}
+		onEvict = func(*sieveNode) {}
 	}
 	s, err := newLRUStore(size, onEvict)
 	require.NoError(t, err)
@@ -132,7 +132,7 @@ func TestLRUStoreRereadKeySurvivesTheWrap(t *testing.T) {
 // the hand to the next newer key.
 func TestLRUStoreRemoveAtHand(t *testing.T) {
 	var evicted []BlockHash
-	s := newTestStore(t, 3, func(_ uint32, n *sieveNode) { evicted = append(evicted, n.key) })
+	s := newTestStore(t, 3, func(n *sieveNode) { evicted = append(evicted, n.key) })
 	for k := BlockHash(1); k <= 3; k++ {
 		s.Insert(k, s.Batch())
 	}
@@ -155,7 +155,7 @@ func TestLRUStoreRemoveAtHand(t *testing.T) {
 // A reader that found a key before it left the store, and before another key took
 // its slot, sees no entries and does not mark the other key.
 func TestLRUStoreRefDoesNotReachTheNextKeyOfASlot(t *testing.T) {
-	s := newTestStore(t, 1, func(_ uint32, n *sieveNode) { n.set.Store(nil) })
+	s := newTestStore(t, 1, func(n *sieveNode) { n.set.Store(nil) })
 	slot, _ := s.Insert(1, s.Batch())
 	first := &entrySet{entries: []EntryRef{{PodOrdinal: 1}}}
 	s.nodes.at(slot).set.Store(first)

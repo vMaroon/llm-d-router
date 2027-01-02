@@ -47,7 +47,7 @@ type lruStore struct {
 	seq   uint64 // sequence number of the next inserted node
 	size  int
 	// onEvict runs for each node an insertion evicts, before it leaves the list.
-	onEvict func(slot uint32, n *sieveNode)
+	onEvict func(n *sieveNode)
 }
 
 // sieveNode is one key's list element with its pod entries. The list links it by
@@ -64,9 +64,9 @@ type sieveNode struct {
 	// went to another key.
 	state      atomic.Uint64
 	prev, next uint32
-	// mapping is the engine mapping the entries are stored under, zero for none, or
-	// mixedMappings when they are not all under the same one. The caller of a
-	// writer method holds InMemoryIndex.mu for it.
+	// mapping is the engine mapping the entries are stored under, or zero for none.
+	// With mixedFlag it is the slot in InMemoryIndex.mixed of a mapping per entry. The
+	// caller of a writer method holds InMemoryIndex.mu for it.
 	mapping uint32
 }
 
@@ -104,7 +104,7 @@ func (r nodeRef) markVisited() {
 }
 
 // newLRUStore builds a store of size keys.
-func newLRUStore(size int, onEvict func(slot uint32, n *sieveNode)) (*lruStore, error) {
+func newLRUStore(size int, onEvict func(n *sieveNode)) (*lruStore, error) {
 	if size <= 0 {
 		return nil, errors.New("must provide a positive size")
 	}
@@ -227,8 +227,14 @@ func (s *lruStore) holding(match func(*EntryRef) bool) []slotRef {
 				return
 			}
 			if set != last {
-				last = set
-				matched = slices.ContainsFunc(set.entries, func(e EntryRef) bool { return match(&e) })
+				last, matched = set, false
+				// match gets a pointer into the set, so that no entry goes to the heap.
+				for i := range set.entries {
+					if match(&set.entries[i]) {
+						matched = true
+						break
+					}
+				}
 			}
 			if matched {
 				refs = append(refs, slotRef{seq: n.seq(), slot: slot})
@@ -289,7 +295,7 @@ func (s *lruStore) evict(keep uint64) {
 	// drop moves the hand off the node to the next newer one, where the next
 	// eviction resumes.
 	s.hand = slot
-	s.onEvict(slot, s.nodes.at(slot))
+	s.onEvict(s.nodes.at(slot))
 	s.drop(slot)
 }
 

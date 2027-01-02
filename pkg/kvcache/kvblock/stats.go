@@ -38,11 +38,11 @@ type MemoryIndexStats struct {
 // Per-structure residency estimates for the in-memory backend: a map entry and
 // a list node per key, a map entry and a mapping per engine key, and an
 // entrySet with its map entry per distinct set of entries, plus one EntryRef per
-// entry of that set. Between 700 thousand and 1.4 million keys the heap holds 69
-// to 80 bytes per key, 59 to 70 per engine key and 97 to 110 per set, depending on
-// how full the maps are. BenchmarkInMemoryResidencyAttribution measures the first
-// two. The estimates size the resident-bytes gauge, which informs capacity sizing;
-// measured heap density, not this gauge, is the memory gate.
+// entry of that set. While an index fills, between 700 thousand and 1.4 million
+// keys, the heap holds 69 to 80 bytes per key, 59 to 70 per engine key and 97 to
+// 110 per set, depending on how full the maps are. BenchmarkInMemoryResidencyAttribution
+// measures the first two. The estimates size the resident-bytes gauge, which informs
+// capacity sizing; measured heap density, not this gauge, is the memory gate.
 const (
 	inMemoryBytesPerKey    = 72
 	inMemoryBytesPerEngine = 64

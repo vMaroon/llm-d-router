@@ -39,12 +39,17 @@ import (
 const (
 	// defaultInMemoryIndexSize caps the index by entry count, not memory: the
 	// underlying LRU evicts on count and has no notion of byte cost. To size
-	// Size against available memory, estimate per-entry cost as roughly
-	// PodCacheSize pod entries times the PodIdentifier and DeviceTier string
-	// lengths, plus map/LRU bookkeeping overhead, and divide the memory budget
-	// by that. CostAwareMemoryIndex tracks actual byte cost per entry and
-	// evicts against a configured memory budget directly; prefer it when the
-	// workload's per-entry size is hard to predict up front.
+	// Size against available memory, divide the memory budget by the cost of a
+	// key: inMemoryBytesPerKey, plus inMemoryBytesPerEngine per engine key. Keys
+	// with the same pod entries share one list of them. A key with a list of its
+	// own adds inMemoryBytesPerSet, and inMemoryBytesPerSlot per pod entry. Count
+	// at least one engine key per key, because those of evicted keys stay until
+	// the index holds Size of them. An index that evicts takes up to a quarter
+	// more than this, and up to twice as much when engine blocks and canonical
+	// blocks differ in size or engines hash the same tokens differently.
+	// CostAwareMemoryIndex tracks actual byte cost per entry and evicts against
+	// a configured memory budget directly; prefer it when the workload's
+	// per-entry size is hard to predict up front.
 	defaultInMemoryIndexSize = 1e8
 	defaultPodsPerKey        = 10 // number of pods per key
 )
@@ -81,7 +86,6 @@ func NewInMemoryIndex(cfg *InMemoryIndexConfig) (*InMemoryIndex, error) {
 
 	m := &InMemoryIndex{
 		sets:           newEntrySets(),
-		mixed:          make(map[uint32][]uint32),
 		engineMappings: newEngineMappings(cfg.Size),
 		podCacheSize:   podCacheSize,
 		pods:           newInterner(maxInternedPods),
@@ -119,8 +123,8 @@ type InMemoryIndex struct {
 	// sets holds the sets of pod entries that the request keys share.
 	sets *entrySets
 	// mixed holds the mapping of each pod entry, in the order of the entries, for the
-	// slots in data whose mapping is mixedMappings.
-	mixed map[uint32][]uint32
+	// keys whose mapping has mixedFlag.
+	mixed slab[[]uint32]
 	// engineMappings holds the mapping of engineKeys to requestKeys.
 	engineMappings *engineMappings
 	// podCacheSize is the maximum number of pod entries per key.
@@ -142,33 +146,42 @@ type InMemoryIndex struct {
 	gaugesLeft bool
 }
 
-// mixedMappings is the mapping of a request key whose pod entries are not all stored
-// under one engine mapping, as when engines hash the same tokens differently.
-const mixedMappings = ^uint32(0)
+// mixedFlag marks the mapping of a request key whose pod entries are not all stored
+// under one engine mapping, as when engines hash the same tokens differently. The
+// other bits are the key's slot in InMemoryIndex.mixed.
+const mixedFlag = 1 << 31
+
+func (n *sieveNode) mixed() bool {
+	return n.mapping&mixedFlag != 0
+}
+
+// mixedOf returns the mappings of a mixed key's entries.
+func (m *InMemoryIndex) mixedOf(n *sieveNode) *[]uint32 {
+	return m.mixed.at(n.mapping &^ mixedFlag)
+}
 
 // onKeyEvicted takes the entries of a key that the store evicts for capacity. An Add
 // caused it, which holds mu and settles the mappings before it is done.
-func (m *InMemoryIndex) onKeyEvicted(slot uint32, n *sieveNode) {
+func (m *InMemoryIndex) onKeyEvicted(n *sieveNode) {
 	set := n.set.Load()
 	if set == nil {
 		return
 	}
 	evictionsCapacity.Inc()
-	if n.mapping == mixedMappings {
-		for _, mapping := range m.mixed[slot] {
+	if n.mixed() {
+		for _, mapping := range *m.mixedOf(n) {
 			m.engineMappings.release(mapping, 1)
 		}
 	} else {
 		m.engineMappings.release(n.mapping, len(set.entries))
 	}
-	m.setEntries(slot, n, nil)
+	m.setEntries(n, nil)
 }
 
 var _ Index = &InMemoryIndex{}
 
-// setEntries makes set the entries of the key in slot. A key without entries has no
-// mapping.
-func (m *InMemoryIndex) setEntries(slot uint32, n *sieveNode, set *entrySet) {
+// setEntries makes set the entries of a key. A key without entries has no mapping.
+func (m *InMemoryIndex) setEntries(n *sieveNode, set *entrySet) {
 	old := n.set.Load()
 	if old != set {
 		m.sets.hold(set)
@@ -176,37 +189,40 @@ func (m *InMemoryIndex) setEntries(slot uint32, n *sieveNode, set *entrySet) {
 		m.sets.release(old)
 	}
 	if set == nil {
-		m.setMapping(slot, n, 0)
+		m.setMapping(n, 0)
 	}
 }
 
-// setMapping makes mapping the engine mapping of every entry of the key in slot.
-func (m *InMemoryIndex) setMapping(slot uint32, n *sieveNode, mapping uint32) {
-	if n.mapping == mixedMappings {
-		delete(m.mixed, slot)
+// setMapping makes mapping the engine mapping of every entry of a key.
+func (m *InMemoryIndex) setMapping(n *sieveNode, mapping uint32) {
+	if n.mixed() {
+		m.mixed.release(n.mapping &^ mixedFlag)
 	}
 	n.mapping = mapping
 }
 
-// setMappings makes mappings, in the order of the entries, the engine mappings of the
-// key in slot. It does not keep the slice.
-func (m *InMemoryIndex) setMappings(slot uint32, n *sieveNode, mappings []uint32) {
+// setMappings makes mappings, in the order of the entries, the engine mappings of a
+// key. It does not keep the slice.
+func (m *InMemoryIndex) setMappings(n *sieveNode, mappings []uint32) {
 	for _, mapping := range mappings {
 		if mapping != mappings[0] {
-			m.mixed[slot] = append(m.mixed[slot][:0], mappings...)
-			n.mapping = mixedMappings
+			if !n.mixed() {
+				n.mapping = m.mixed.take() | mixedFlag
+			}
+			mixed := m.mixedOf(n)
+			*mixed = append((*mixed)[:0], mappings...)
 			return
 		}
 	}
-	m.setMapping(slot, n, mappings[0])
+	m.setMapping(n, mappings[0])
 }
 
 // mappingsOf returns the engine mapping of each of the key's count entries in
 // mappingsBuf.
-func (m *InMemoryIndex) mappingsOf(slot uint32, n *sieveNode, count int) []uint32 {
+func (m *InMemoryIndex) mappingsOf(n *sieveNode, count int) []uint32 {
 	mappings := m.mappingsBuf[:0]
-	if n.mapping == mixedMappings {
-		mappings = append(mappings, m.mixed[slot]...)
+	if n.mixed() {
+		mappings = append(mappings, *m.mixedOf(n)...)
 	} else {
 		for range count {
 			mappings = append(mappings, n.mapping)
@@ -296,19 +312,19 @@ func (c *change) remove(sets *entrySets, from *entrySet, gone func(*EntryRef) bo
 	}
 }
 
-// addEntries applies c, from change.add, to the key in slot. The entries are stored
-// under mapping. When it is zero, an existing entry keeps the one it has.
-func (m *InMemoryIndex) addEntries(slot uint32, n *sieveNode, c *change, mapping uint32) {
+// addEntries applies c, from change.add, to a key. The entries are stored under
+// mapping. When it is zero, an existing entry keeps the one it has.
+func (m *InMemoryIndex) addEntries(n *sieveNode, c *change, mapping uint32) {
 	table := m.engineMappings
 	count := len(c.from.list())
 	if n.mapping == mapping || count == 0 {
 		// The entries are under one mapping before and after.
 		table.hold(mapping, len(c.to.list())-count)
-		m.setEntries(slot, n, c.to)
+		m.setEntries(n, c.to)
 		n.mapping = mapping
 		return
 	}
-	mappings := m.mappingsOf(slot, n, count)
+	mappings := m.mappingsOf(n, count)
 	for _, mv := range c.moves {
 		old, now := uint32(0), mapping
 		if mv.index < len(mappings) {
@@ -325,18 +341,18 @@ func (m *InMemoryIndex) addEntries(slot uint32, n *sieveNode, c *change, mapping
 		mappings = append(mappings, now)
 	}
 	m.mappingsBuf = mappings
-	m.setEntries(slot, n, c.to)
-	m.setMappings(slot, n, mappings)
+	m.setEntries(n, c.to)
+	m.setMappings(n, mappings)
 }
 
 // removeEntries applies c, from change.remove, to the key in slot, and reports
 // whether the key has entries left. When it has none, the key leaves the index and
 // counts on cause. The caller settles the mappings.
 func (m *InMemoryIndex) removeEntries(slot uint32, n *sieveNode, c *change, cause prometheus.Counter) bool {
-	if n.mapping != mixedMappings {
+	if !n.mixed() {
 		m.engineMappings.release(n.mapping, len(c.moves))
 	} else if len(c.moves) > 0 {
-		mappings := m.mappingsOf(slot, n, 0)
+		mappings := m.mappingsOf(n, 0)
 		kept, next := mappings[:0], 0
 		for i, mapping := range mappings {
 			if next < len(c.moves) && c.moves[next].index == i {
@@ -347,10 +363,10 @@ func (m *InMemoryIndex) removeEntries(slot uint32, n *sieveNode, c *change, caus
 			}
 		}
 		if len(kept) > 0 {
-			m.setMappings(slot, n, kept)
+			m.setMappings(n, kept)
 		}
 	}
-	m.setEntries(slot, n, c.to)
+	m.setEntries(n, c.to)
 	if c.to != nil {
 		return true
 	}
@@ -564,7 +580,7 @@ func (m *InMemoryIndex) Add(ctx context.Context, engineKeys, requestKeys []Block
 		if from := n.set.Load(); !c.covers(from) {
 			c.add(m.sets, from, records, m.podCacheSize)
 		}
-		m.addEntries(slot, n, c, mapping)
+		m.addEntries(n, c, mapping)
 		if c.truncated > 0 {
 			m.truncated.Add(int64(c.truncated))
 			metrics.IndexTruncatedEntries.Add(float64(c.truncated))

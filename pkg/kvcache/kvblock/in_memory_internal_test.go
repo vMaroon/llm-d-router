@@ -314,7 +314,7 @@ func requireConsistent(t *testing.T, idx *InMemoryIndex) {
 	// The key list, and what its nodes hold.
 	keysOfSet := map[*entrySet]int{}
 	entriesOf := map[uint32]int{}
-	nodes, mixed := 0, 0
+	nodes, mixed := 0, map[uint32]bool{}
 	for slot, prev := idx.data.tail, uint32(0); slot != 0; slot, prev = idx.data.nodes.at(slot).prev, slot {
 		n := idx.data.nodes.at(slot)
 		nodes++
@@ -324,18 +324,19 @@ func requireConsistent(t *testing.T, idx *InMemoryIndex) {
 		set := n.set.Load()
 		require.NotEmpty(t, set.list())
 		keysOfSet[set]++
-		if n.mapping != mixedMappings {
+		if !n.mixed() {
 			entriesOf[n.mapping] += len(set.entries)
 			continue
 		}
-		mixed++
-		require.Len(t, idx.mixed[slot], len(set.entries))
-		for _, mapping := range idx.mixed[slot] {
+		require.NotContains(t, mixed, n.mapping, "two keys share a slot of mixed")
+		mixed[n.mapping] = true
+		require.Len(t, *idx.mixedOf(n), len(set.entries))
+		for _, mapping := range *idx.mixedOf(n) {
 			entriesOf[mapping]++
 		}
 	}
 	require.Len(t, idx.data.slots, nodes)
-	require.Len(t, idx.mixed, mixed)
+	require.Equal(t, int(idx.mixed.used), len(mixed)+len(idx.mixed.free))
 	require.Equal(t, int(idx.data.nodes.used), nodes+len(idx.data.nodes.free))
 
 	// The sets.
