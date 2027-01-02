@@ -17,6 +17,8 @@ limitations under the License.
 package kvevents //nolint:testpackage // tests use the unexported eventDedupFilter
 
 import (
+	"math"
+	"strconv"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -59,6 +61,33 @@ func TestEventDedupFilter_DuplicateStoreSuppressesFirstRemove(t *testing.T) {
 		"first of two duplicate removes must be fully suppressed")
 	assert.Equal(t, hashes, forwarded(f.filterRemove(s, hashes, false)),
 		"second remove must forward every hash to the index")
+}
+
+// TestEventDedupFilter_CountsPastOneByte verifies that a hash with more references than
+// one byte counts is forwarded with its last remove and not before.
+func TestEventDedupFilter_CountsPastOneByte(t *testing.T) {
+	for _, stores := range []int{math.MaxUint8, math.MaxUint8 + 1, math.MaxUint8 + 2, 3 * math.MaxUint8} {
+		t.Run(strconv.Itoa(stores), func(t *testing.T) {
+			f := newEventDedupFilter()
+			s := gpuScope("pod-a")
+			f.trackStore(s, []uint64{1, 2})
+			// The second round counts on top of what the first one left.
+			for range 2 {
+				for range stores {
+					f.trackStore(s, []uint64{1})
+				}
+				for remove := range stores {
+					require.Empty(t, forwarded(f.filterRemove(s, []uint64{1}, false)), "remove %d of %d", remove, stores+1)
+					require.True(t, f.holds(s, []uint64{1}))
+				}
+				assert.Empty(t, f.refs["pod-a"][s.podScope()].extra)
+			}
+			assert.Equal(t, []uint64{1}, forwarded(f.filterRemove(s, []uint64{1}, false)), "last reference released")
+			assert.False(t, f.holds(s, []uint64{1}))
+			assert.True(t, f.holds(s, []uint64{2}))
+			assert.Equal(t, []uint64{1}, forwarded(f.filterRemove(s, []uint64{1}, false)), "untracked hash passes through")
+		})
+	}
 }
 
 // TestEventDedupFilter_AggregatesAcrossSources documents the pod-level intent:
@@ -133,6 +162,7 @@ func TestEventDedupFilter_UnknownRemovePassesThrough(t *testing.T) {
 	f := newEventDedupFilter()
 	s := gpuScope("pod-a")
 
+	assert.False(t, f.holds(s, []uint64{42}), "a scope without stores holds nothing")
 	assert.Equal(t, []uint64{42}, forwarded(f.filterRemove(s, []uint64{42}, false)),
 		"unknown remove must pass through")
 	assert.Equal(t, []uint64{42}, forwarded(f.filterRemove(s, []uint64{42}, false)),

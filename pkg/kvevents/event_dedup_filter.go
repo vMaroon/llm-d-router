@@ -15,6 +15,7 @@
 package kvevents
 
 import (
+	"math"
 	"sync"
 
 	"github.com/llm-d/llm-d-router/pkg/kvcache/metrics"
@@ -104,7 +105,7 @@ func (s blockScope) podScope() podScope {
 // held by every filter, one filter per KV-event pool.
 //
 // The counts live in one hashCounts per (pod, scope), so an entry holds no
-// pointers and the garbage collector does not scan the tables that hold them.
+// pointers and the garbage collector does not scan the maps that hold them.
 //
 // It is safe for concurrent use: the single mutex guards the whole cross-pod
 // map. The Pool additionally shards work by pod identifier (see Pool.AddTask),
@@ -117,6 +118,51 @@ type eventDedupFilter struct {
 
 func newEventDedupFilter() *eventDedupFilter {
 	return &eventDedupFilter{refs: make(map[string]map[podScope]*hashCounts)}
+}
+
+// hashCounts counts references to block hashes. Go 1.28 and later store the keys and the
+// values of a map apart, so a one-byte count takes one byte. Go 1.27 pads it to eight.
+type hashCounts struct {
+	counts map[uint64]uint8
+	// extra counts the references of a hash after the first math.MaxUint8.
+	extra map[uint64]int
+}
+
+// add counts a reference to a hash.
+func (c *hashCounts) add(hash uint64) {
+	if count := c.counts[hash]; count < math.MaxUint8 {
+		c.counts[hash] = count + 1
+		return
+	}
+	if c.extra == nil {
+		c.extra = make(map[uint64]int)
+	}
+	c.extra[hash]++
+}
+
+// remove takes back a reference to a hash. held is false when it had none, and last is
+// true when this was the only one.
+func (c *hashCounts) remove(hash uint64) (held, last bool) {
+	count, extra := c.counts[hash], c.extra[hash]
+	switch {
+	case count == 0:
+		return false, false
+	case extra > 1:
+		c.extra[hash] = extra - 1
+	case extra == 1:
+		delete(c.extra, hash)
+	case count > 1:
+		c.counts[hash] = count - 1
+	default:
+		delete(c.counts, hash)
+		return true, true
+	}
+	return true, false
+}
+
+// holds reports whether a hash has a reference.
+func (c *hashCounts) holds(hash uint64) bool {
+	return c != nil && c.counts[hash] > 0
 }
 
 // trackStore records one reference for each stored block hash within scope.
@@ -137,14 +183,14 @@ func (f *eventDedupFilter) trackStore(scope blockScope, blockHashes []uint64) {
 	ps := scope.podScope()
 	counts := pod[ps]
 	if counts == nil {
-		counts = &hashCounts{}
+		counts = &hashCounts{counts: make(map[uint64]uint8, len(blockHashes))}
 		pod[ps] = counts
 	}
-	held := counts.len()
+	held := len(counts.counts)
 	for _, h := range blockHashes {
 		counts.add(h)
 	}
-	addHeldEntries(counts.len() - held)
+	addHeldEntries(len(counts.counts) - held)
 }
 
 // holds reports whether every page still has a store in this scope.
@@ -182,7 +228,7 @@ func (f *eventDedupFilter) filterRemove(
 	if counts == nil {
 		return blockHashes, nil // unknown pod or scope -> defensive pass-through
 	}
-	held := counts.len()
+	held := len(counts.counts)
 	kept = make([]uint64, 0, len(blockHashes))
 	for _, h := range blockHashes {
 		tracked, last := counts.remove(h)
@@ -197,8 +243,8 @@ func (f *eventDedupFilter) filterRemove(
 		default: // still referenced -> suppress this remove
 		}
 	}
-	addHeldEntries(counts.len() - held)
-	if counts.len() == 0 {
+	addHeldEntries(len(counts.counts) - held)
+	if len(counts.counts) == 0 {
 		delete(pod, ps)
 		if len(pod) == 0 {
 			delete(f.refs, scope.podIdentifier)
@@ -230,7 +276,7 @@ func (f *eventDedupFilter) clear(podIdentifier string) {
 	defer f.mu.Unlock()
 	held := 0
 	for _, counts := range f.refs[podIdentifier] {
-		held += counts.len()
+		held += len(counts.counts)
 	}
 	delete(f.refs, podIdentifier)
 	addHeldEntries(-held)
@@ -258,11 +304,11 @@ func (f *eventDedupFilter) clearTier(podIdentifier, deviceTier string, podWide b
 		delete(f.refs, podIdentifier)
 	}
 	for _, counts := range cleared {
-		addHeldEntries(-counts.len())
+		addHeldEntries(-len(counts.counts))
 		if !podWide {
 			continue
 		}
-		for h := range counts.all {
+		for h := range counts.counts {
 			if !referenced(pod, h) {
 				released = append(released, h)
 			}
