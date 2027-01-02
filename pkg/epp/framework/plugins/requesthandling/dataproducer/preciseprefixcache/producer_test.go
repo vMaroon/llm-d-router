@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/llm-d/llm-d-router/pkg/kvcache"
 	"github.com/llm-d/llm-d-router/pkg/kvcache/kvblock"
 	"github.com/llm-d/llm-d-router/pkg/kvevents"
@@ -2022,6 +2023,48 @@ func TestNew_BlockSizeFlowsViaTokenProcessor(t *testing.T) {
 			require.True(t, ok, "expected *PrefixCacheMatchInfo, got %T", raw)
 			assert.Equal(t, tc.want, info.BlockSizeTokens())
 			assert.Equal(t, 1, info.TotalBlocks())
+		})
+	}
+}
+
+// A Redis index keeps cbor-fnv when the config names no algorithm, so that an upgrade
+// does not change the keys of an index that is already filled.
+func TestNew_DefaultHashAlgorithm(t *testing.T) {
+	server := miniredis.RunT(t)
+	tokens := make([]uint32, 64)
+	for _, tc := range []struct {
+		name  string
+		cfg   *kvblock.TokenProcessorConfig
+		redis bool
+		want  string
+	}{
+		{name: "in_memory", want: kvblock.HashAlgorithmXXH64},
+		{name: "in_memory_set", cfg: &kvblock.TokenProcessorConfig{HashAlgorithm: kvblock.HashAlgorithmCBORFNV}, want: kvblock.HashAlgorithmCBORFNV},
+		{name: "redis", redis: true, want: kvblock.HashAlgorithmCBORFNV},
+		{name: "redis_default_config", redis: true, cfg: kvblock.DefaultTokenProcessorConfig(), want: kvblock.HashAlgorithmCBORFNV},
+		{name: "redis_block_size_only", redis: true, cfg: &kvblock.TokenProcessorConfig{BlockSizeTokens: 16}, want: kvblock.HashAlgorithmCBORFNV},
+		{name: "redis_set", redis: true, cfg: &kvblock.TokenProcessorConfig{HashAlgorithm: kvblock.HashAlgorithmXXH64}, want: kvblock.HashAlgorithmXXH64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(utils.NewTestContext(t))
+			t.Cleanup(cancel)
+			idxCfg, err := kvcache.NewDefaultConfig()
+			require.NoError(t, err)
+			if tc.redis {
+				idxCfg.KVBlockIndexConfig.RedisConfig = &kvblock.RedisIndexConfig{Address: server.Addr()}
+			}
+			p, err := New(ctx, tc.name, PluginConfig{
+				TokenProcessorConfig: tc.cfg, IndexerConfig: idxCfg, KVEventsConfig: kvevents.DefaultConfig(),
+			})
+			require.NoError(t, err)
+			got, err := p.kvCacheIndexer.ComputeBlockKeysForFormat(ctx, tokens, "m", nil, kvblock.CacheFormat{})
+			require.NoError(t, err)
+
+			processor, err := kvblock.NewChunkedTokenDatabase(&kvblock.TokenProcessorConfig{HashAlgorithm: tc.want})
+			require.NoError(t, err)
+			want, err := processor.TokensToKVBlockKeys(kvblock.EmptyBlockHash, tokens, "m", nil)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
 		})
 	}
 }

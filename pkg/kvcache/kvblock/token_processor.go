@@ -61,7 +61,8 @@ type TokenProcessorConfig struct {
 	// with the same seed value.
 	HashSeed string `json:"hashSeed"`
 	// HashAlgorithm selects the block hashing chain: HashAlgorithmXXH64
-	// (the default when empty) or HashAlgorithmCBORFNV. Block keys are
+	// (the default when empty) or HashAlgorithmCBORFNV, which the
+	// precise-prefix-cache-producer defaults to with a Redis index. Block keys are
 	// internal to the index and need not match vLLM's hashes, but they must
 	// be consistent across the index's whole lifetime: like HashSeed, the
 	// algorithm must not change while a persisted or shared index (e.g. the
@@ -80,7 +81,6 @@ func DefaultTokenProcessorConfig() *TokenProcessorConfig {
 	return &TokenProcessorConfig{
 		BlockSizeTokens: defaultBlockSize,
 		HashSeed:        "",
-		HashAlgorithm:   HashAlgorithmXXH64,
 	}
 }
 

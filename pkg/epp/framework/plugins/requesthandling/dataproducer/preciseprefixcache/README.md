@@ -182,8 +182,9 @@ block hashes serve only as opaque keys for the engine-to-request mapping, so
 `blockSizeTokens`/`hashSeed` need not match the engine.
 
 `tokenProcessorConfig.hashAlgorithm` selects the hash of the recomputed keys:
-`xxh64` (default) or `cbor-fnv`. EPPs that share an index through Redis must use
-the same algorithm. An index that has keys of both does not recover with new
+`xxh64` or `cbor-fnv`. The default is `cbor-fnv` with a Redis index, which
+outlives the EPPs that fill it, and `xxh64` otherwise. EPPs that share an index
+through Redis must use the same algorithm. An index that has keys of both does not recover with new
 traffic, because the blocks that follow a stored one are chained on its key. To
 change the algorithm of a Redis index, stop every EPP that uses it, flush the
 index, start the EPPs with the new algorithm, and reset the prefix caches of the

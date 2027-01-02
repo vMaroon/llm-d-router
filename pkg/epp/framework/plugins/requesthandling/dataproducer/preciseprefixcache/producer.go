@@ -285,6 +285,14 @@ func New(ctx context.Context, name string, config PluginConfig) (*Producer, erro
 	if config.TokenProcessorConfig == nil {
 		config.TokenProcessorConfig = kvblock.DefaultTokenProcessorConfig()
 	}
+	if index := config.IndexerConfig; config.TokenProcessorConfig.HashAlgorithm == "" &&
+		index != nil && index.KVBlockIndexConfig != nil && index.KVBlockIndexConfig.RedisConfig != nil {
+		// A Redis index outlives the EPP and can be shared with EPPs of other versions,
+		// so its keys keep the algorithm it was filled with.
+		tokens := *config.TokenProcessorConfig
+		tokens.HashAlgorithm = kvblock.HashAlgorithmCBORFNV
+		config.TokenProcessorConfig = &tokens
+	}
 	if config.KVEventsConfig == nil {
 		config.KVEventsConfig = kvevents.DefaultConfig()
 	}
